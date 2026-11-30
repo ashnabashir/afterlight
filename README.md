@@ -78,8 +78,8 @@ or claim that the interviewer has approved this repository.
 
 ## Packaging
 
-The project has its own real `.git` directory. It has no GitHub remote and has not
-been pushed. Its initial commit uses a clearly synthetic demo author address
+The project has its own real `.git` directory. Its GitHub destination is the
+private repository `ashnabashir/afterlight`. Its initial commit uses a clearly synthetic demo author address
 under `.invalid`, without copying a person's Git identity.
 
 ```sh
@@ -102,3 +102,9 @@ proof that every possible sensitive value has been detected.
 
 See `docs/WALKTHROUGH.md` for an honest interview demonstration and
 `docs/VERIFICATION.md` for the recorded validation scope.
+
+## Public demonstration
+
+The hosted app is available at https://afterlight-collection-care.ateeqchaudhry.chatgpt.site.
+The demonstration website is public; the GitHub source repository is private.
+Each visitor has a separate workspace in their own browser storage.
