@@ -1,3 +1,4 @@
+import type { OperationsWorkspace } from "./operations/types";
 export type CollectionStatus =
   "On display" | "In storage" | "In treatment" | "On loan";
 export type Condition = "Stable" | "Monitor" | "At risk" | "Critical";
@@ -21,6 +22,7 @@ export type Page =
   | "Team"
   | "Activity"
   | "Reports"
+  | "Operations"
   | "Settings";
 export interface MuseumObject {
   id: string;
@@ -133,6 +135,7 @@ export interface Settings {
   weekStartsMonday: boolean;
 }
 export interface Workspace {
+  operations?: OperationsWorkspace;
   version: 1;
   objects: MuseumObject[];
   locations: Location[];
@@ -156,6 +159,7 @@ export const pages: Page[] = [
   "Team",
   "Activity",
   "Reports",
+  "Operations",
   "Settings",
 ];
 export const materials: Material[] = [

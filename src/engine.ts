@@ -1,3 +1,5 @@
+import { assertOperations } from "./operations/validation.ts";
+import { resources } from "./operations/resources/index.ts";
 import {
   conditions,
   conditionWeight,
@@ -528,6 +530,26 @@ export function saveMember(db: Workspace, value: Member): void {
   text(value.specialty, "Specialty", 150);
   const existing = db.members.find((row) => row.id === value.id);
   if (!value.active) {
+    const operationsAssignment = db.operations?.records.some((record) => {
+      const definition = resources.find(
+        (resource) => resource.id === record.resourceId,
+      );
+      const completed = definition?.states.find(
+        (state) => state.id === record.state,
+      )?.terminal;
+      return (
+        !record.archived &&
+        !completed &&
+        definition?.fields.some(
+          (field) =>
+            field.kind === "member" && record.values[field.name] === value.id,
+        )
+      );
+    });
+    ensure(
+      !operationsAssignment,
+      "Reassign unfinished operations records before deactivating this member.",
+    );
     const openTasks = db.tasks.some(
       (row) => row.assigneeId === value.id && row.status !== "Complete",
     );
@@ -952,4 +974,6 @@ export function validateWorkspace(value: unknown): asserts value is Workspace {
     ensure(!readingKeys.has(key), "Duplicate environmental reading.");
     readingKeys.add(key);
   }
+  if (db.operations !== undefined)
+    assertOperations(db.operations, { workspace: db, resources });
 }

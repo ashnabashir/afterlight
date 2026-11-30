@@ -93,7 +93,7 @@ def source_counts(paths: list[Path]) -> dict:
         'fixture_files': fixtures,
         'test_files': tests,
         'requested_target': 25000,
-        'target_met': total == 25000,
+        'target_met': 25000 <= total <= 40000,
         'original_size_band_met': 22000 <= total <= 40000,
     }
 
@@ -126,7 +126,19 @@ def audit() -> tuple[dict, list[Path]]:
         findings.append('A real .git directory is required')
     expanded = sum(path.stat().st_size for path in paths)
     counts = source_counts(paths)
-    eligible = counts['target_met'] and counts['fixture_fraction'] <= .4 and not findings and expanded < 800 * 1024 * 1024 and bool(head)
+    import verify_project
+    check_path = ROOT / 'docs' / 'CHECK_RESULTS.json'
+    count_path = ROOT / 'docs' / 'CODE_COUNT.json'
+    checks = json.loads(check_path.read_text()) if check_path.exists() else {}
+    code_count = json.loads(count_path.read_text()) if count_path.exists() else {}
+    checks_current = checks.get('input_fingerprint') == verify_project.fingerprint(verify_project.inputs())
+    count_current = code_count.get('application_fingerprint') == verify_project.fingerprint(verify_project.application_paths())
+    independent_lines = code_count.get('application_code_lines', 0)
+    counts['independent_cloc_code_lines'] = independent_lines
+    counts['independent_count_current'] = count_current
+    counts['target_met'] = count_current and 25000 <= independent_lines <= 40000
+    counts['fixture_fraction'] = round(counts['fixture_lines'] / max(1, independent_lines + counts['fixture_lines']), 4)
+    eligible = counts['target_met'] and counts['fixture_fraction'] <= .4 and not findings and expanded < 800 * 1024 * 1024 and bool(head) and checks_current and checks.get('all_passed', False)
     report = {
         'project': 'Afterlight',
         'head': head,
@@ -139,6 +151,9 @@ def audit() -> tuple[dict, list[Path]]:
         'sensitive_data_scan_limit': 'Pattern-based source and all local Git object scan; not proof of absence of every possible sensitive value.',
         'excluded_directories': sorted(EXCLUDED_DIRS),
         'submission_ready': eligible,
+        'technical_checks_current': checks_current,
+        'technical_checks': checks.get('checks', []),
+        'study_approval': 'Not asserted; the study has not reviewed or accepted this project.',
         'ownership_and_study_eligibility': 'Must be declared by the submitter. No study acceptance or license is recorded by this app.',
     }
     return report, paths

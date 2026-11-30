@@ -51,7 +51,29 @@ are made up.
 ## Honest answers about limitations
 
 The project was authored with AI assistance for this request. It is a new demo,
-not a production museum installation. The current code count is below the
-requested 25,000 lines, so the packaging audit marks submission readiness false.
+not a production museum installation. The independently counted application source now exceeds 25,000 code lines;
+fixtures, tests, dependencies, comments, blank lines, and build output are excluded.
 The study's own acceptance process has not run. Passing local tests does not
 prove that every possible bug is absent.
+
+
+## Operations demonstration
+
+Open Operations and choose Acquisition proposals. Create a fictional gift
+proposal, begin assessment, then attempt submission without evidence. Explain
+why the required evidence and review flags block that transition. Add the
+evidence, record an edit reason, and inspect the field changes and revisions.
+
+Show the same register as a list, board, calendar, and insights report. Save a
+search view, export raw CSV, and demonstrate the import preview. Invalid rows
+block the entire import. Then export and restore the complete JSON workspace.
+
+Explain how the 28 hand-authored resource definitions are executed by shared
+command, query, validation, and form modules. Describe why definitions are
+validated for dangling field references and unreachable workflow states. Point
+out that generic planning records do not silently move collection objects or
+perform external purchases, bookings, legal agreements, or communications.
+
+The code-count receipt separates application source from fixtures and tests.
+Describe its inclusion of executable form and workflow definitions openly.
+Do not claim the app was a prior professional project or a real installation.

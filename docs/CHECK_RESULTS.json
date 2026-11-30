@@ -1,0 +1,30 @@
+{
+  "input_fingerprint": "6c35bd521cbf3d81c5b91862541847db30d1496deb2c6c6d8bc71156aed86058",
+  "checks": [
+    {
+      "name": "lint",
+      "passed": true,
+      "exit_code": 0
+    },
+    {
+      "name": "typecheck",
+      "passed": true,
+      "exit_code": 0
+    },
+    {
+      "name": "test",
+      "passed": true,
+      "exit_code": 0
+    },
+    {
+      "name": "build",
+      "passed": true,
+      "exit_code": 0
+    }
+  ],
+  "all_passed": true,
+  "application_code_lines": 25440,
+  "line_target_met": true,
+  "test_results_log": "submission/check-logs/test.txt",
+  "scope": "Automated technical checks only. Ownership, study eligibility, and acceptance are not asserted."
+}

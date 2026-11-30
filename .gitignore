@@ -5,3 +5,5 @@ submission/
 .env
 .env.*
 *.log
+__pycache__/
+*.py[cod]

@@ -10,9 +10,10 @@
     "typecheck": "tsc --noEmit",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host 127.0.0.1",
-    "test": "node --experimental-strip-types --test src/engine.test.ts",
+    "test": "node --experimental-strip-types --test src/engine.test.ts src/operations/operations.test.ts",
     "audit:submission": "python3 scripts/package_submission.py --check",
-    "package:submission": "python3 scripts/package_submission.py"
+    "package:submission": "python3 scripts/package_submission.py",
+    "verify": "python3 scripts/verify_project.py"
   },
   "dependencies": {
     "react": "^19.3.1",

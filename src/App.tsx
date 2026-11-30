@@ -1,3 +1,5 @@
+import { Operations } from "./operations/Operations";
+import "./operations/styles.css";
 import { useRef, useState, type ReactNode } from "react";
 import {
   advanceLoan,
@@ -85,6 +87,7 @@ const icons = [
   "team",
   "activity",
   "reports",
+  "collection",
   "settings",
 ];
 const pageDescriptions: Record<Page, string> = {
@@ -99,6 +102,7 @@ const pageDescriptions: Record<Page, string> = {
   Activity: "A chronological record of workspace changes.",
   Reports: "Useful perspectives for planning and review.",
   Settings: "Your workspace, locations, and portable backups.",
+  Operations: "Planning, review, and decisions around the collection.",
 };
 type EditKind =
   | "object"
@@ -388,7 +392,7 @@ export default function App() {
       const next = parseBackup(await file.text());
       setConfirmation({
         title: "Replace this workspace?",
-        body: `This backup contains ${next.objects.length} objects and ${next.events.length} activity records. Export your current workspace first if you need to keep it.`,
+        body: `This backup contains ${next.objects.length} collection objects, ${next.operations?.records.length ?? 0} operations records, and ${next.events.length + (next.operations?.events.length ?? 0)} activity records. Export your current workspace first if you need to keep it.`,
         action: () => {
           recordEvent(
             next,
@@ -1560,6 +1564,17 @@ export default function App() {
     Team: team,
     Activity: activity,
     Reports: reports,
+    Operations: () => (
+      <Operations
+        workspace={db}
+        onChange={(operations) =>
+          update((draft) => {
+            draft.operations = operations;
+          }, "Operations saved.")
+        }
+        onOpenObject={setSelected}
+      />
+    ),
     Settings: settings,
   };
   const addActions: Partial<Record<Page, { label: string; kind: EditKind }>> = {

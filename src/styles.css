@@ -1787,3 +1787,11 @@ td,
 .object-info h3 {
   overflow-wrap: anywhere;
 }
+@media (max-width: 720px) {
+  .sidebar {
+    visibility: hidden;
+  }
+  .sidebar.open {
+    visibility: visible;
+  }
+}
