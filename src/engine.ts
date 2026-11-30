@@ -1,0 +1,955 @@
+import {
+  conditions,
+  conditionWeight,
+  id,
+  localDate,
+  materials,
+  taskStatuses,
+  type CollectionStatus,
+  type ConditionCheck,
+  type Loan,
+  type Location,
+  type Member,
+  type MuseumObject,
+  type Reading,
+  type Task,
+  type Treatment,
+  type Workspace,
+} from "./model.ts";
+
+export class RuleError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "RuleError";
+  }
+}
+
+function ensure(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new RuleError(message);
+}
+
+function finite(
+  value: number,
+  minimum: number,
+  maximum: number,
+  label: string,
+): void {
+  ensure(
+    Number.isFinite(value) && value >= minimum && value <= maximum,
+    `${label} must be between ${minimum} and ${maximum}.`,
+  );
+}
+
+function text(value: string, label: string, maximum = 4000): void {
+  ensure(
+    typeof value === "string" && value.trim().length > 0,
+    `${label} is required.`,
+  );
+  ensure(value.length <= maximum, `${label} is too long.`);
+}
+
+export function isDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const d = new Date(`${value}T12:00:00Z`);
+  return Number.isFinite(d.valueOf()) && d.toISOString().slice(0, 10) === value;
+}
+
+function date(value: string, label: string): void {
+  ensure(isDate(value), `${label} must be a valid date.`);
+}
+
+function object(db: Workspace, objectId: string): MuseumObject {
+  const value = db.objects.find((row) => row.id === objectId);
+  ensure(value, "The collection object no longer exists.");
+  return value;
+}
+
+function member(db: Workspace, memberId: string): Member {
+  const value = db.members.find((row) => row.id === memberId);
+  ensure(value && value.active, "Select an active team member.");
+  return value;
+}
+
+function location(db: Workspace, locationId: string): Location {
+  const value = db.locations.find((row) => row.id === locationId);
+  ensure(value, "Select an existing location.");
+  return value;
+}
+
+export function recordEvent(
+  db: Workspace,
+  action: string,
+  detail: string,
+): void {
+  db.events.unshift({
+    id: id("EVT"),
+    at: new Date().toISOString(),
+    action,
+    detail,
+  });
+  db.events = db.events.slice(0, 500);
+}
+
+export function transact(
+  db: Workspace,
+  mutation: (draft: Workspace) => void,
+): Workspace {
+  const draft = structuredClone(db);
+  mutation(draft);
+  validateWorkspace(draft);
+  return draft;
+}
+
+export function saveObject(db: Workspace, value: MuseumObject): void {
+  text(value.title, "Object title", 150);
+  text(value.accession, "Accession number", 80);
+  text(value.maker, "Maker", 150);
+  date(value.acquired, "Acquisition date");
+  ensure(materials.includes(value.material), "Choose a valid material.");
+  ensure(conditions.includes(value.condition), "Choose a valid condition.");
+  ensure(
+    !db.objects.some(
+      (row) =>
+        row.id !== value.id &&
+        row.accession.toLowerCase() === value.accession.toLowerCase(),
+    ),
+    "Accession numbers must be unique.",
+  );
+  finite(value.value, 0, 1000000000, "Valuation");
+  finite(value.width, 0, 100000, "Width");
+  finite(value.height, 0, 100000, "Height");
+  finite(value.depth, 0, 100000, "Depth");
+  const existing = db.objects.find((row) => row.id === value.id);
+  if (existing) {
+    ensure(
+      existing.locationId === value.locationId &&
+        existing.status === value.status,
+      "Use movement or loan actions to change an object’s location or status.",
+    );
+    Object.assign(existing, value);
+  } else {
+    const room = location(db, value.locationId);
+    ensure(
+      db.objects.filter(
+        (row) => row.locationId === room.id && row.status !== "On loan",
+      ).length < room.capacity,
+      "This location is at capacity.",
+    );
+    ensure(
+      value.status === "In storage" || value.status === "On display",
+      "New objects must begin in storage or on display.",
+    );
+    db.objects.push(value);
+  }
+  recordEvent(
+    db,
+    existing ? "Object updated" : "Object accessioned",
+    `${value.accession} · ${value.title}`,
+  );
+}
+
+export function moveObject(
+  db: Workspace,
+  objectId: string,
+  locationId: string,
+  status: CollectionStatus,
+  reason: string,
+): void {
+  const item = object(db, objectId);
+  const room = location(db, locationId);
+  text(reason, "Movement reason");
+  ensure(
+    item.status !== "On loan",
+    "Return the active loan before moving this object.",
+  );
+  ensure(
+    !db.treatments.some(
+      (t) =>
+        t.objectId === objectId &&
+        (t.status === "Active" || t.status === "Review"),
+    ),
+    "Complete the active treatment before moving this object.",
+  );
+  ensure(
+    status === "In storage" || status === "On display",
+    "Select storage or display as the destination status.",
+  );
+  ensure(
+    item.locationId === locationId ||
+      db.objects.filter(
+        (row) => row.locationId === locationId && row.status !== "On loan",
+      ).length < room.capacity,
+    "The destination is at capacity.",
+  );
+  const previous = location(db, item.locationId).name;
+  item.locationId = locationId;
+  item.status = status;
+  recordEvent(
+    db,
+    "Object moved",
+    `${item.accession}: ${previous} to ${room.name}. ${reason}`,
+  );
+}
+
+export function saveCheck(db: Workspace, value: ConditionCheck): void {
+  const item = object(db, value.objectId);
+  member(db, value.authorId);
+  date(value.date, "Inspection date");
+  date(value.nextCheck, "Next inspection date");
+  ensure(
+    value.date <= localDate(),
+    "Inspections cannot be recorded in the future.",
+  );
+  ensure(
+    value.nextCheck >= value.date,
+    "The next inspection must follow this inspection.",
+  );
+  ensure(conditions.includes(value.condition), "Select a valid condition.");
+  text(value.surface, "Surface observations");
+  text(value.structure, "Structural observations");
+  text(value.action, "Recommended action");
+  ensure(
+    !db.checks.some((row) => row.id === value.id),
+    "Condition records are append-only.",
+  );
+  db.checks.push(value);
+  const latest = db.checks
+    .filter((row) => row.objectId === item.id)
+    .sort(
+      (a, b) =>
+        b.date.localeCompare(a.date) ||
+        db.checks.indexOf(b) - db.checks.indexOf(a),
+    )[0];
+  item.condition = latest.condition;
+  recordEvent(
+    db,
+    "Condition check recorded",
+    `${item.accession} · ${value.condition}`,
+  );
+}
+
+export function saveTreatment(db: Workspace, value: Treatment): void {
+  const item = object(db, value.objectId);
+  member(db, value.assigneeId);
+  text(value.title, "Treatment title", 200);
+  text(value.diagnosis, "Assessment");
+  text(value.approach, "Treatment approach");
+  date(value.start, "Start date");
+  date(value.due, "Due date");
+  ensure(value.due >= value.start, "Treatment due date must follow its start.");
+  finite(value.hours, 0, 100000, "Recorded hours");
+  finite(value.budget, 0, 10000000, "Budget");
+  ensure(
+    taskStatuses.includes(value.status),
+    "Select a valid treatment status.",
+  );
+  ensure(
+    ["Low", "Normal", "High"].includes(value.priority),
+    "Select a valid priority.",
+  );
+  const previous = db.treatments.find((row) => row.id === value.id);
+  ensure(
+    !previous || previous.objectId === value.objectId,
+    "The linked object cannot be changed.",
+  );
+  ensure(
+    !previous || previous.status !== "Complete",
+    "Completed treatment records are locked.",
+  );
+  ensure(
+    !previous || previous.status === value.status,
+    "Use the treatment workflow to change status.",
+  );
+  ensure(
+    previous || value.status === "Planned",
+    "New treatment plans must start as Planned.",
+  );
+  ensure(
+    !db.treatments.some(
+      (row) =>
+        row.id !== value.id &&
+        row.objectId === value.objectId &&
+        row.status !== "Complete",
+    ),
+    "An open treatment plan already exists for this object.",
+  );
+  if (previous) Object.assign(previous, value);
+  else
+    db.treatments.push({
+      ...value,
+      previousLocationId: item.locationId,
+      previousStatus: item.status,
+    });
+  recordEvent(
+    db,
+    previous ? "Treatment plan updated" : "Treatment planned",
+    `${item.accession} · ${value.title}`,
+  );
+}
+
+export function advanceTreatment(
+  db: Workspace,
+  treatmentId: string,
+  outcome = "",
+): void {
+  const treatment = db.treatments.find((row) => row.id === treatmentId);
+  ensure(treatment, "Treatment not found.");
+  const item = object(db, treatment.objectId);
+  member(db, treatment.assigneeId);
+  const next = taskStatuses[taskStatuses.indexOf(treatment.status) + 1];
+  ensure(next, "This treatment is already complete.");
+  if (next === "Active") {
+    ensure(
+      item.status !== "On loan",
+      "The object must be returned before treatment starts.",
+    );
+    const studio = db.locations.find((row) => row.kind === "Studio");
+    ensure(studio, "Create a conservation studio before starting treatment.");
+    ensure(
+      studio.id === item.locationId ||
+        db.objects.filter(
+          (row) => row.locationId === studio.id && row.status !== "On loan",
+        ).length < studio.capacity,
+      "The conservation studio is at capacity.",
+    );
+    treatment.previousLocationId = item.locationId;
+    treatment.previousStatus = item.status;
+    item.locationId = studio.id;
+    item.status = "In treatment";
+  }
+  if (next === "Complete") {
+    text(outcome, "Treatment outcome");
+    treatment.outcome = outcome;
+    const destination = location(db, treatment.previousLocationId);
+    ensure(
+      destination.id === item.locationId ||
+        db.objects.filter(
+          (row) =>
+            row.locationId === destination.id && row.status !== "On loan",
+        ).length < destination.capacity,
+      "The return location is full. Free capacity before completing treatment.",
+    );
+    item.locationId = destination.id;
+    item.status =
+      treatment.previousStatus === "On display" ? "On display" : "In storage";
+  }
+  treatment.status = next;
+  recordEvent(
+    db,
+    `Treatment ${next.toLowerCase()}`,
+    `${item.accession} · ${treatment.title}`,
+  );
+}
+
+export function saveLoan(db: Workspace, value: Loan): void {
+  const item = object(db, value.objectId);
+  text(value.institution, "Borrowing institution", 200);
+  text(value.contact, "Fictional contact name", 150);
+  text(value.purpose, "Purpose");
+  text(value.packing, "Packing plan");
+  date(value.start, "Loan start");
+  date(value.end, "Loan end");
+  ensure(
+    value.end >= value.start,
+    "The return date must follow the departure date.",
+  );
+  finite(value.insurance, 0, 1000000000, "Insurance valuation");
+  location(db, value.returnLocationId);
+  const existing = db.loans.find((row) => row.id === value.id);
+  ensure(
+    !existing || existing.status === "Draft",
+    "Only draft loans can be edited.",
+  );
+  ensure(value.status === "Draft", "Save a draft before approving a loan.");
+  ensure(
+    !db.loans.some(
+      (row) =>
+        row.id !== value.id &&
+        row.objectId === item.id &&
+        row.status !== "Cancelled" &&
+        row.status !== "Returned" &&
+        value.start <= row.end &&
+        value.end >= row.start,
+    ),
+    "This object already has an overlapping loan.",
+  );
+  if (existing) Object.assign(existing, value);
+  else db.loans.push(value);
+  recordEvent(
+    db,
+    existing ? "Loan draft updated" : "Loan drafted",
+    `${item.accession} · ${value.institution}`,
+  );
+}
+
+export function advanceLoan(db: Workspace, loanId: string): void {
+  const loan = db.loans.find((row) => row.id === loanId);
+  ensure(loan, "Loan not found.");
+  const item = object(db, loan.objectId);
+  if (loan.status === "Draft") {
+    ensure(
+      loan.insurance >= item.value,
+      "Insurance must cover the object’s recorded valuation.",
+    );
+    ensure(
+      item.condition !== "Critical" && item.condition !== "At risk",
+      "A condition review is needed before approving this loan.",
+    );
+    loan.status = "Approved";
+  } else if (loan.status === "Approved") {
+    ensure(
+      item.status !== "On loan" && item.status !== "In treatment",
+      "This object is unavailable for dispatch.",
+    );
+    ensure(
+      conditionWeight(item.condition) < 2,
+      "Resolve the condition risk before dispatch.",
+    );
+    ensure(
+      !db.treatments.some(
+        (row) => row.objectId === item.id && row.status !== "Complete",
+      ),
+      "Complete the open treatment plan before dispatch.",
+    );
+    ensure(
+      loan.start <= localDate(),
+      "This loan cannot be dispatched before its departure date.",
+    );
+    const latest = db.checks
+      .filter((row) => row.objectId === item.id)
+      .sort((a, b) => b.date.localeCompare(a.date))[0];
+    ensure(
+      latest && latest.nextCheck >= localDate(),
+      "Record a current condition check before dispatch.",
+    );
+    loan.returnLocationId = item.locationId;
+    item.status = "On loan";
+    loan.status = "Dispatched";
+  } else if (loan.status === "Dispatched") {
+    const room = location(db, loan.returnLocationId);
+    ensure(
+      db.objects.filter(
+        (row) => row.locationId === room.id && row.status !== "On loan",
+      ).length < room.capacity,
+      "The return location is at capacity.",
+    );
+    item.locationId = room.id;
+    item.status = "In storage";
+    loan.status = "Returned";
+  } else {
+    throw new RuleError("This loan has no remaining workflow steps.");
+  }
+  recordEvent(
+    db,
+    `Loan ${loan.status.toLowerCase()}`,
+    `${item.accession} · ${loan.institution}`,
+  );
+}
+
+export function cancelLoan(db: Workspace, loanId: string): void {
+  const loan = db.loans.find((row) => row.id === loanId);
+  ensure(
+    loan && (loan.status === "Draft" || loan.status === "Approved"),
+    "Only a draft or approved loan can be cancelled.",
+  );
+  loan.status = "Cancelled";
+  recordEvent(db, "Loan cancelled", `${loan.id} · ${loan.institution}`);
+}
+
+export function saveReading(db: Workspace, value: Reading): void {
+  location(db, value.locationId);
+  date(value.date, "Reading date");
+  ensure(value.date <= localDate(), "Reading dates cannot be in the future.");
+  ensure(
+    /^([01]\d|2[0-3]):[0-5]\d$/.test(value.time),
+    "Enter a valid reading time.",
+  );
+  finite(value.temperature, -40, 80, "Temperature");
+  finite(value.humidity, 0, 100, "Relative humidity");
+  ensure(
+    !db.readings.some(
+      (row) =>
+        row.locationId === value.locationId &&
+        row.date === value.date &&
+        row.time === value.time,
+    ),
+    "A reading already exists for this location at that time.",
+  );
+  db.readings.push(value);
+  recordEvent(
+    db,
+    "Environmental reading recorded",
+    `${location(db, value.locationId).name} · ${value.temperature} °C · ${value.humidity}% RH`,
+  );
+}
+
+export function readingAlerts(db: Workspace, value: Reading): string[] {
+  const room = location(db, value.locationId);
+  const alerts: string[] = [];
+  if (value.temperature < room.minTemperature)
+    alerts.push("Temperature below target");
+  if (value.temperature > room.maxTemperature)
+    alerts.push("Temperature above target");
+  if (value.humidity < room.minHumidity) alerts.push("Humidity below target");
+  if (value.humidity > room.maxHumidity) alerts.push("Humidity above target");
+  return alerts;
+}
+
+export function latestReadings(db: Workspace): Reading[] {
+  return db.locations.flatMap((room) => {
+    const latest = db.readings
+      .filter((row) => row.locationId === room.id)
+      .sort((a, b) =>
+        `${b.date}T${b.time}`.localeCompare(`${a.date}T${a.time}`),
+      )[0];
+    return latest ? [latest] : [];
+  });
+}
+
+export function saveTask(db: Workspace, value: Task): void {
+  object(db, value.objectId);
+  member(db, value.assigneeId);
+  text(value.title, "Task title", 200);
+  date(value.due, "Due date");
+  ensure(taskStatuses.includes(value.status), "Select a valid task status.");
+  ensure(
+    ["Low", "Normal", "High"].includes(value.priority),
+    "Select a valid priority.",
+  );
+  const existing = db.tasks.find((row) => row.id === value.id);
+  if (existing) Object.assign(existing, value);
+  else db.tasks.push(value);
+  recordEvent(db, existing ? "Task updated" : "Task created", value.title);
+}
+
+export function saveMember(db: Workspace, value: Member): void {
+  text(value.name, "Fictional team member name", 150);
+  text(value.role, "Role", 150);
+  text(value.specialty, "Specialty", 150);
+  const existing = db.members.find((row) => row.id === value.id);
+  if (!value.active) {
+    const openTasks = db.tasks.some(
+      (row) => row.assigneeId === value.id && row.status !== "Complete",
+    );
+    const openTreatments = db.treatments.some(
+      (row) => row.assigneeId === value.id && row.status !== "Complete",
+    );
+    ensure(
+      !openTasks && !openTreatments,
+      "Reassign unfinished tasks and treatments before deactivating this member.",
+    );
+    ensure(
+      db.members.some((row) => row.id !== value.id && row.active),
+      "At least one team member must remain active.",
+    );
+  }
+  if (existing) Object.assign(existing, value);
+  else db.members.push(value);
+  recordEvent(
+    db,
+    existing ? "Team member updated" : "Team member added",
+    value.name,
+  );
+}
+
+export function saveLocation(db: Workspace, value: Location): void {
+  text(value.name, "Location name", 150);
+  finite(value.capacity, 1, 100000, "Capacity");
+  ensure(Number.isInteger(value.capacity), "Capacity must be a whole number.");
+  ensure(
+    ["Gallery", "Storage", "Studio"].includes(value.kind),
+    "Select a valid location type.",
+  );
+  finite(value.minTemperature, -40, 80, "Minimum temperature");
+  finite(value.maxTemperature, -40, 80, "Maximum temperature");
+  finite(value.minHumidity, 0, 100, "Minimum humidity");
+  finite(value.maxHumidity, 0, 100, "Maximum humidity");
+  ensure(
+    value.maxTemperature > value.minTemperature,
+    "Maximum temperature must exceed minimum temperature.",
+  );
+  ensure(
+    value.maxHumidity > value.minHumidity,
+    "Maximum humidity must exceed minimum humidity.",
+  );
+  ensure(
+    db.objects.filter(
+      (row) => row.locationId === value.id && row.status !== "On loan",
+    ).length <= value.capacity,
+    "Capacity cannot be less than current occupancy.",
+  );
+  const existing = db.locations.find((row) => row.id === value.id);
+  if (existing) Object.assign(existing, value);
+  else db.locations.push(value);
+  recordEvent(db, existing ? "Location updated" : "Location added", value.name);
+}
+
+export function dueChecks(db: Workspace): MuseumObject[] {
+  return db.objects.filter((item) => {
+    const latest = db.checks
+      .filter((check) => check.objectId === item.id)
+      .sort(
+        (a, b) =>
+          b.date.localeCompare(a.date) ||
+          db.checks.indexOf(b) - db.checks.indexOf(a),
+      )[0];
+    return !latest || latest.nextCheck <= localDate();
+  });
+}
+
+export function overview(db: Workspace) {
+  return {
+    objects: db.objects.length,
+    atRisk: db.objects.filter((row) => conditionWeight(row.condition) >= 2)
+      .length,
+    treatments: db.treatments.filter((row) => row.status !== "Complete").length,
+    loans: db.loans.filter((row) => row.status === "Dispatched").length,
+    alerts: latestReadings(db).reduce(
+      (sum, row) => sum + (readingAlerts(db, row).length > 0 ? 1 : 0),
+      0,
+    ),
+    overdueTasks: db.tasks.filter(
+      (row) => row.due < localDate() && row.status !== "Complete",
+    ).length,
+    dueChecks: dueChecks(db).length,
+    totalValue: db.objects.reduce((sum, row) => sum + row.value, 0),
+    treatmentHours: db.treatments.reduce((sum, row) => sum + row.hours, 0),
+    treatmentBudget: db.treatments.reduce((sum, row) => sum + row.budget, 0),
+  };
+}
+
+export function validateWorkspace(value: unknown): asserts value is Workspace {
+  ensure(
+    value && typeof value === "object" && !Array.isArray(value),
+    "A workspace object is required.",
+  );
+  const db = value as Workspace;
+  ensure(db.version === 1, "Unsupported workspace version.");
+  const shapes = {
+    objects: {
+      id: "string",
+      accession: "string",
+      title: "string",
+      maker: "string",
+      period: "string",
+      material: "string",
+      locationId: "string",
+      condition: "string",
+      status: "string",
+      description: "string",
+      significance: "string",
+      acquired: "string",
+      value: "number",
+      width: "number",
+      height: "number",
+      depth: "number",
+      handling: "string",
+      color: "string",
+    },
+    locations: {
+      id: "string",
+      name: "string",
+      kind: "string",
+      capacity: "number",
+      minTemperature: "number",
+      maxTemperature: "number",
+      minHumidity: "number",
+      maxHumidity: "number",
+    },
+    checks: {
+      id: "string",
+      objectId: "string",
+      authorId: "string",
+      date: "string",
+      condition: "string",
+      surface: "string",
+      structure: "string",
+      action: "string",
+      nextCheck: "string",
+    },
+    treatments: {
+      id: "string",
+      objectId: "string",
+      assigneeId: "string",
+      title: "string",
+      status: "string",
+      priority: "string",
+      start: "string",
+      due: "string",
+      diagnosis: "string",
+      approach: "string",
+      materials: "string",
+      outcome: "string",
+      hours: "number",
+      budget: "number",
+      previousLocationId: "string",
+      previousStatus: "string",
+    },
+    loans: {
+      id: "string",
+      objectId: "string",
+      institution: "string",
+      contact: "string",
+      start: "string",
+      end: "string",
+      status: "string",
+      purpose: "string",
+      packing: "string",
+      insurance: "number",
+      returnLocationId: "string",
+    },
+    readings: {
+      id: "string",
+      locationId: "string",
+      date: "string",
+      time: "string",
+      temperature: "number",
+      humidity: "number",
+      note: "string",
+    },
+    tasks: {
+      id: "string",
+      title: "string",
+      objectId: "string",
+      assigneeId: "string",
+      due: "string",
+      status: "string",
+      priority: "string",
+      notes: "string",
+    },
+    members: {
+      id: "string",
+      name: "string",
+      role: "string",
+      specialty: "string",
+      active: "boolean",
+    },
+    events: { id: "string", at: "string", action: "string", detail: "string" },
+  } as const;
+  for (const [key, shape] of Object.entries(shapes)) {
+    const rows = (db as unknown as Record<string, unknown>)[key];
+    ensure(
+      Array.isArray(rows) && rows.length <= 20000,
+      `Invalid ${key} list or record limit exceeded.`,
+    );
+    const ids = new Set<string>();
+    for (const row of rows) {
+      ensure(
+        row && typeof row === "object" && !Array.isArray(row),
+        `Invalid ${key} record.`,
+      );
+      const record = row as Record<string, unknown>;
+      for (const [field, expected] of Object.entries(shape)) {
+        const actual = record[field];
+        ensure(typeof actual === expected, `Invalid ${key}.${field}.`);
+        if (typeof actual === "number")
+          ensure(
+            Number.isFinite(actual),
+            `Invalid numeric value in ${key}.${field}.`,
+          );
+        if (typeof actual === "string")
+          ensure(
+            actual.length <= 10000,
+            `Text limit exceeded in ${key}.${field}.`,
+          );
+      }
+      const recordId = record.id as string;
+      ensure(
+        recordId.length > 0 && !ids.has(recordId),
+        `Duplicate or empty ID in ${key}.`,
+      );
+      ids.add(recordId);
+    }
+  }
+  ensure(
+    db.settings && typeof db.settings === "object",
+    "Settings are required.",
+  );
+  text(db.settings.museum, "Museum name", 150);
+  ensure(
+    ["USD", "GBP", "EUR"].includes(db.settings.currency),
+    "Invalid currency.",
+  );
+  finite(db.settings.checkInterval, 1, 3650, "Check interval");
+  ensure(
+    Number.isInteger(db.settings.checkInterval),
+    "Check interval must be a whole number.",
+  );
+  ensure(
+    typeof db.settings.weekStartsMonday === "boolean",
+    "Invalid week preference.",
+  );
+  ensure(
+    db.members.some((row) => row.active),
+    "At least one active team member is required.",
+  );
+  const has = (rows: { id: string }[], itemId: string) =>
+    rows.some((row) => row.id === itemId);
+  const accessions = new Set<string>();
+  for (const item of db.objects) {
+    text(item.title, "Object title", 150);
+    text(item.accession, "Accession number", 80);
+    ensure(
+      !accessions.has(item.accession.toLowerCase()),
+      "Duplicate accession number.",
+    );
+    accessions.add(item.accession.toLowerCase());
+    ensure(materials.includes(item.material), "Invalid material.");
+    ensure(conditions.includes(item.condition), "Invalid condition.");
+    ensure(
+      ["On display", "In storage", "In treatment", "On loan"].includes(
+        item.status,
+      ),
+      "Invalid collection status.",
+    );
+    ensure(
+      has(db.locations, item.locationId),
+      "Object references a missing location.",
+    );
+    ensure(/^#[0-9a-fA-F]{6}$/.test(item.color), "Invalid object color.");
+    date(item.acquired, "Acquisition date");
+    finite(item.value, 0, 1000000000, "Valuation");
+    for (const dimension of [item.width, item.height, item.depth])
+      finite(dimension, 0, 100000, "Dimension");
+  }
+  for (const room of db.locations) {
+    ensure(
+      ["Gallery", "Storage", "Studio"].includes(room.kind),
+      "Invalid location kind.",
+    );
+    finite(room.capacity, 1, 100000, "Capacity");
+    ensure(Number.isInteger(room.capacity), "Invalid capacity.");
+    ensure(
+      db.objects.filter(
+        (row) => row.locationId === room.id && row.status !== "On loan",
+      ).length <= room.capacity,
+      "Location capacity exceeded.",
+    );
+    finite(room.minTemperature, -40, 80, "Minimum temperature");
+    finite(room.maxTemperature, -40, 80, "Maximum temperature");
+    finite(room.minHumidity, 0, 100, "Minimum humidity");
+    finite(room.maxHumidity, 0, 100, "Maximum humidity");
+    ensure(
+      room.minTemperature < room.maxTemperature &&
+        room.minHumidity < room.maxHumidity,
+      "Invalid environmental target range.",
+    );
+  }
+  for (const row of [...db.checks, ...db.treatments, ...db.loans, ...db.tasks])
+    ensure(
+      has(db.objects, row.objectId),
+      "Record references a missing object.",
+    );
+  for (const row of db.checks) {
+    ensure(has(db.members, row.authorId), "Inspection author does not exist.");
+    ensure(conditions.includes(row.condition), "Invalid inspection condition.");
+    date(row.date, "Inspection date");
+    date(row.nextCheck, "Next inspection");
+    ensure(
+      row.nextCheck >= row.date && row.date <= localDate(),
+      "Invalid inspection dates.",
+    );
+  }
+  for (const row of [...db.treatments, ...db.tasks]) {
+    ensure(has(db.members, row.assigneeId), "Assignee does not exist.");
+    ensure(taskStatuses.includes(row.status), "Invalid workflow status.");
+    ensure(
+      ["Low", "Normal", "High"].includes(row.priority),
+      "Invalid priority.",
+    );
+    date(row.due, "Due date");
+  }
+  for (const row of db.treatments) {
+    date(row.start, "Treatment start");
+    ensure(row.due >= row.start, "Invalid treatment dates.");
+    finite(row.hours, 0, 100000, "Treatment hours");
+    finite(row.budget, 0, 10000000, "Treatment budget");
+    ensure(
+      has(db.locations, row.previousLocationId),
+      "Treatment return location does not exist.",
+    );
+    ensure(
+      ["On display", "In storage", "In treatment", "On loan"].includes(
+        row.previousStatus,
+      ),
+      "Invalid treatment return status.",
+    );
+    if (row.status === "Complete")
+      text(row.outcome, "Completed treatment outcome");
+    if (row.status === "Active" || row.status === "Review")
+      ensure(
+        object(db, row.objectId).status === "In treatment",
+        "Active treatment and object status disagree.",
+      );
+  }
+  for (const item of db.objects) {
+    const openTreatments = db.treatments.filter(
+      (row) => row.objectId === item.id && row.status !== "Complete",
+    );
+    ensure(
+      openTreatments.length <= 1,
+      "An object has multiple open treatment plans.",
+    );
+    if (item.status === "In treatment")
+      ensure(
+        openTreatments.some(
+          (row) => row.status === "Active" || row.status === "Review",
+        ),
+        "Object in treatment has no active treatment record.",
+      );
+    const dispatched = db.loans.filter(
+      (row) => row.objectId === item.id && row.status === "Dispatched",
+    );
+    ensure(dispatched.length <= 1, "An object has multiple dispatched loans.");
+    ensure(
+      (item.status === "On loan") === (dispatched.length === 1),
+      "Loan and object status disagree.",
+    );
+  }
+  for (const row of db.loans) {
+    ensure(
+      ["Draft", "Approved", "Dispatched", "Returned", "Cancelled"].includes(
+        row.status,
+      ),
+      "Invalid loan status.",
+    );
+    ensure(
+      has(db.locations, row.returnLocationId),
+      "Loan return location does not exist.",
+    );
+    date(row.start, "Loan start");
+    date(row.end, "Loan end");
+    ensure(row.end >= row.start, "Invalid loan dates.");
+    finite(row.insurance, 0, 1000000000, "Insurance valuation");
+    if (row.status === "Dispatched")
+      ensure(
+        object(db, row.objectId).status === "On loan",
+        "Dispatched loan has an inconsistent object status.",
+      );
+    const overlaps = db.loans.some(
+      (other) =>
+        other.id !== row.id &&
+        other.objectId === row.objectId &&
+        !["Cancelled", "Returned"].includes(other.status) &&
+        !["Cancelled", "Returned"].includes(row.status) &&
+        row.start <= other.end &&
+        row.end >= other.start,
+    );
+    ensure(!overlaps, "Overlapping loans found.");
+  }
+  const readingKeys = new Set<string>();
+  for (const row of db.readings) {
+    ensure(
+      has(db.locations, row.locationId),
+      "Reading location does not exist.",
+    );
+    date(row.date, "Reading date");
+    ensure(row.date <= localDate(), "Reading date is in the future.");
+    ensure(/^([01]\d|2[0-3]):[0-5]\d$/.test(row.time), "Invalid reading time.");
+    finite(row.temperature, -40, 80, "Temperature");
+    finite(row.humidity, 0, 100, "Humidity");
+    const key = `${row.locationId}:${row.date}:${row.time}`;
+    ensure(!readingKeys.has(key), "Duplicate environmental reading.");
+    readingKeys.add(key);
+  }
+}
